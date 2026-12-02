@@ -242,5 +242,55 @@ ethusb0 state forwarding
 wlan0   state forwarding
 
 ```
+```
+# 遇到的问题
 
 
+**现象**
+
+
+使用 hostapd 和 systemd-networkd 提供 DHCP，把无线网卡做成 AP
+手机能扫到 SSID，但连接失败或一直卡在获取 IP
+初步判断为 DHCP 问题
+
+
+**真实根因**
+
+
+wlanH0 根本没有加入 br0。
+3: ethusb0: ... master br0 ...     ← 在桥里
+9: wlanH0:  ...                    ← 既没有 master br0，也没有 IPv4
+
+起负面作用的配置
+```
+/etc/systemd/network/16-wlan0.network：
+
+ini
+
+
+[Match]
+Name=wlanH0
+
+[Network]
+DHCP=yes
+```
+这里把 AP 接口当成 DHCP 客户端来配置，角色完全颠倒。它还会让 systemd-networkd 在 hostapd 启动前后重新 down/up、重新配置这个接口，很容易使 hostapd 启动时“把 wlanH0 加入 br0”这个动作失效。
+
+
+**修复**
+
+
+删除 /etc/systemd/network/16-wlan0.network
+按以下顺序重启：先停 hostapd，再重启 systemd-networkd，最后启动 hostapd。
+br0 是 systemd-networkd 的 .netdev 创建的，重启 networkd 会重建 br0，必须让 hostapd 在它之后启动，才能重新把 wlanH0 加入桥中
+**确认 hostapd.conf 里有 interface=wlanH0 和 bridge=br0**
+在 hostapd 的 override 里加上对 wlanH0.device 和 br0.device 的 After=、Wants=
+无线网卡 24:69:8e:ef:3b:74
+  └─ 40-wlanHostapd.link        改名为 wlanH0（udev 阶段）
+       └─ hostapd               interface=wlanH0 + bridge=br0 → 把 wlanH0 加入 br0
+            └─ br0.network      Address=192.168.1.1/24 + DHCPServer=yes
+                 └─ 客户端拿到 192.168.1.x
+
+
+
+```
